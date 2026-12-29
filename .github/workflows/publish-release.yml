@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версія без префікса v, наприклад 2.2.3"
+        description: "Release version, for example 2.3.1"
         required: true
         type: string
 
@@ -15,39 +15,74 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Validate version and prepare package
+      - name: Validate release version and required files
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import os, re
           from pathlib import Path
-          version = os.environ["RELEASE_VERSION"].strip()
+          version = os.environ["RELEASE_VERSION"]
           if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-              raise SystemExit("Version must look like 2.2.3")
-          p = Path("updater.py")
-          source = p.read_text(encoding="utf-8")
-          source, count = re.subn(r'^APP_VERSION\s*=\s*"[^"]+"', f'APP_VERSION = "{version}"', source, count=1, flags=re.M)
-          if count != 1:
-              raise SystemExit("APP_VERSION was not found in updater.py")
-          p.write_text(source, encoding="utf-8")
-          Path("VERSION.txt").write_text(version + "\n", encoding="utf-8")
+              raise SystemExit("Version must have format X.Y.Z, for example 2.3.1")
+          required = [
+              "main.py", "market_data.py", "strategy.py", "signal_tracker.py",
+              "updater.py", "updater_apply.py", "requirements.txt",
+              "update_config.json", "README_UA.txt", "install_and_run.bat",
+          ]
+          missing = [name for name in required if not Path(name).is_file()]
+          if missing:
+              raise SystemExit("Missing required release files: " + ", ".join(missing))
+          main = Path("main.py").read_text(encoding="utf-8")
+          if "from signal_tracker import" not in main:
+              raise SystemExit("main.py does not import signal_tracker; review source package")
+          print("Release source validation passed")
           PY
-          mkdir -p dist/Pocket_Option_AI_Signals
-          cp main.py market_data.py strategy.py updater.py updater_apply.py requirements.txt VERSION.txt update_config.json README_UA.txt install_and_run.bat dist/Pocket_Option_AI_Signals/
-          cd dist
-          zip -qr "../Pocket_Option_AI_Signals_${RELEASE_VERSION//./_}.zip" Pocket_Option_AI_Signals
 
-      - name: Create GitHub Release
+      - name: Compile Python sources
+        run: python3 -m py_compile main.py market_data.py strategy.py signal_tracker.py updater.py updater_apply.py
+
+      - name: Build update ZIP
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          gh release create "v${RELEASE_VERSION}" "Pocket_Option_AI_Signals_${RELEASE_VERSION//./_}.zip" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Pocket Option AI Signals v${RELEASE_VERSION}" \
-            --notes "Автоматично зібраний реліз Pocket Option AI Signals v${RELEASE_VERSION}."
+          python3 - <<'PY'
+          import os, shutil, zipfile
+          from pathlib import Path
+          version = os.environ["RELEASE_VERSION"]
+          root_name = f"Pocket_Option_AI_Signals_v{version}"
+          source_files = [
+              "main.py", "market_data.py", "strategy.py", "signal_tracker.py",
+              "updater.py", "updater_apply.py", "requirements.txt",
+              "update_config.json", "README_UA.txt", "install_and_run.bat",
+          ]
+          dist = Path("dist")
+          package = dist / root_name
+          package.mkdir(parents=True, exist_ok=True)
+          for name in source_files:
+              shutil.copy2(name, package / name)
+          (package / "VERSION.txt").write_text(version + "\n", encoding="utf-8")
+          archive = dist / f"{root_name}.zip"
+          with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+              for path in package.rglob("*"):
+                  if path.is_file():
+                      zf.write(path, path.relative_to(dist))
+          with zipfile.ZipFile(archive) as zf:
+              names = set(zf.namelist())
+              expected = {f"{root_name}/{name}" for name in source_files + ["VERSION.txt"]}
+              if not expected.issubset(names):
+                  raise SystemExit("Built ZIP is missing: " + ", ".join(sorted(expected - names)))
+          print(f"Created and verified {archive}")
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: Pocket Option AI Signals v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: dist/*.zip
