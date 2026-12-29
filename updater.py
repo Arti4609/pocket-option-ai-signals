@@ -7,7 +7,7 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.3.0"
 CONFIG_PATH = Path(__file__).resolve().parent / "update_config.json"
 API_ROOT = "https://api.github.com/repos/{repo}/releases/latest"
 

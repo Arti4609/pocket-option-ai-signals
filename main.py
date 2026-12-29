@@ -13,6 +13,7 @@ import pandas as pd
 from market_data import fetch_market_data, SUPPORTED_ASSETS
 from strategy import analyze_market, backtest_signals
 from updater import check_for_update, download_and_install_update, UpdateError
+from signal_tracker import record_signal, resolve_signals, get_stats, OUTCOMES_FILE
 
 APP_DIR = Path(__file__).resolve().parent
 LOG_PATH = APP_DIR / "signals_log_v2.csv"
@@ -42,7 +43,7 @@ def append_signal(row: dict) -> None:
 class SignalsApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Pocket Option AI Signals V2.2.2")
+        self.root.title("Pocket Option AI Signals V2.3.0")
         self.root.geometry("1380x790")
         self.root.minsize(1100, 650)
         self.running = False
@@ -50,8 +51,13 @@ class SignalsApp:
         self.after_id = None
         self.last_signal_candle: dict[str, str] = {}
         self.latest_results: dict[str, dict] = {}
+        self.timer_minute_key = None
+        self.timer_notified: set[int] = set()
+        self._timer_after_id = None
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self._refresh_stats_label()
+        self._tick_clock()
 
     def _build_ui(self):
         style = ttk.Style()
@@ -66,7 +72,7 @@ class SignalsApp:
         top = ttk.Frame(main)
         top.pack(fill="x")
         ttk.Label(top, text="POCKET OPTION AI SIGNALS", font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(top, text="V2.2.2  •  Forex + Crypto  •  MTF 1m/5m/15m",
+        ttk.Label(top, text="V2.3.0  •  Forex + Crypto  •  MTF 1m/5m/15m",
                   font=("Segoe UI", 10)).pack(side="right")
 
         warning = (
@@ -85,10 +91,20 @@ class SignalsApp:
         self.scan_btn.pack(side="left")
         self.backtest_btn = ttk.Button(controls, text="Тест CSV-історії", command=self.run_backtest)
         self.backtest_btn.pack(side="left", padx=6)
+        self.stats_btn = ttk.Button(controls, text="Статистика", command=self.show_stats)
+        self.stats_btn.pack(side="left", padx=6)
         self.update_btn = ttk.Button(controls, text="Перевірити оновлення", command=self.check_updates)
         self.update_btn.pack(side="left", padx=6)
         self.status_var = tk.StringVar(value="Очікує запуску")
         ttk.Label(controls, textvariable=self.status_var).pack(side="right")
+        timer_row = ttk.Frame(main)
+        timer_row.pack(fill="x", pady=(0, 8))
+        self.candle_timer_var = tk.StringVar(value="До закриття 1m свічки: --")
+        ttk.Label(timer_row, textvariable=self.candle_timer_var,
+                  font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.stats_var = tk.StringVar(value="Паперова статистика: очікування результатів")
+        ttk.Label(timer_row, textvariable=self.stats_var,
+                  foreground="#555").pack(side="right")
 
         columns = ("asset", "signal", "strength", "quality", "trend", "pattern",
                    "momentum", "timer", "price", "source")
@@ -129,7 +145,8 @@ class SignalsApp:
         footer = (
             "Джерела: Binance Spot для криптовалют; Yahoo Finance для Forex (можлива затримка). "
             "5m/15m формуються агрегуванням отриманих 1m свічок. Порівнюйте ціну/час із Pocket Option. "
-            "Не використовувати як підтверджений торговий сигнал без демо-тесту."
+            "Не використовувати як підтверджений торговий сигнал без демо-тесту. "
+            "Паперова статистика — лише напрямок наступної 1m свічки."
         )
         ttk.Label(main, text=footer, foreground="#555", wraplength=1300).pack(anchor="w", pady=(8, 0))
 
@@ -180,9 +197,9 @@ class SignalsApp:
             try:
                 df, source = fetch_market_data(asset, meta)
                 result = analyze_market(df, asset, source, ENTRY_WINDOW_SECONDS)
-                results.append((asset, result, None))
+                results.append((asset, result, df, None))
             except Exception as exc:
-                results.append((asset, None, str(exc)))
+                results.append((asset, None, None, str(exc)))
         self.root.after(0, lambda: self._render_results(results))
 
     def _render_results(self, results):
@@ -190,7 +207,7 @@ class SignalsApp:
         self.scan_btn.configure(state="normal")
         self.table.delete(*self.table.get_children())
         good = 0
-        for asset, r, error in results:
+        for asset, r, candles, error in results:
             if error:
                 self.table.insert("", "end", values=(asset, "ПОМИЛКА", "—", "—", "—",
                     "—", "—", "—", "—", error), tags=("ERROR",))
@@ -199,6 +216,8 @@ class SignalsApp:
 
             good += 1
             self.latest_results[asset] = r
+            if resolve_signals(APP_DIR, asset, candles):
+                self._refresh_stats_label()
             trend = f'{r["trend_1m"]}/{r["trend_5m"]}/{r["trend_15m"]}'
             timer = f'{r["entry_seconds_left"]} с' if r["entry_seconds_left"] > 0 else "ЗАКРИТО"
             self.table.insert("", "end", values=(
@@ -227,9 +246,16 @@ class SignalsApp:
                     "momentum": r["momentum"],
                     "rsi": round(r["rsi"], 2),
                     "data_source": r["source"],
-                    "strategy_version": "2.0"
+                    "strategy_version": "2.3.0"
                 }
                 append_signal(row)
+                record_signal(APP_DIR, {
+                    "signal_time_utc": row["signal_time_utc"],
+                    "asset": asset,
+                    "direction": r["direction"],
+                    "reference_price": float(r["close"]),
+                    "candle_time_utc": candle_key,
+                })
                 self.log_message(
                     f'{asset}: {r["direction"]}, сила {r["strength"]}/100, '
                     f'якість {r["quality"]}, модель {r["pattern"]}.'
@@ -261,9 +287,71 @@ class SignalsApp:
             f"ТАЙМЕР: {r['entry_seconds_left']} секунд до завершення умовного вікна.\n"
             "Вікно відраховується від закриття останньої 1m свічки. Якщо воно минуло — "
             "новий вхід за цим сигналом не пропонується.\n\n"
-            "Це дослідницький сканер. Сила/якість не є підтвердженою ймовірністю виграшу."
+            "Це дослідницький сканер. Сила/якість не є підтвердженою ймовірністю виграшу.\n"
+            "Паперова статистика оцінює лише напрямок наступної завершеної 1m свічки, "
+            "а не фактичний результат угоди Pocket Option."
         )
         self.set_details(detail)
+
+    def _refresh_stats_label(self):
+        stats = get_stats(APP_DIR)
+        total = stats["wins"] + stats["losses"]
+        if total:
+            self.stats_var.set(
+                f"Паперова оцінка наступної 1m свічки: {stats['wins']}+/ "
+                f"{stats['losses']}- • {stats['accuracy']:.1f}% • нічиї: {stats['draws']}"
+            )
+        else:
+            self.stats_var.set("Паперова статистика: ще немає завершених оцінок")
+
+    def show_stats(self):
+        stats = get_stats(APP_DIR)
+        lines = [
+            "ПАПЕРОВА ОЦІНКА НАСТУПНОЇ 1m СВІЧКИ",
+            "",
+            f"WIN: {stats['wins']}",
+            f"LOSS: {stats['losses']}",
+            f"DRAW: {stats['draws']}",
+            f"Точність напрямку без нічиїх: {stats['accuracy']:.1f}%",
+            "",
+            "ПО АКТИВАХ:",
+        ]
+        if stats["by_asset"]:
+            for asset, item in sorted(stats["by_asset"].items()):
+                decided = item["wins"] + item["losses"]
+                accuracy = 100 * item["wins"] / decided if decided else 0.0
+                lines.append(
+                    f"{asset}: {item['wins']} WIN / {item['losses']} LOSS / "
+                    f"{item['draws']} DRAW — {accuracy:.1f}%"
+                )
+        else:
+            lines.append("Поки немає завершених оцінок.")
+        lines.extend([
+            "",
+            "Це лише напрямок наступної завершеної 1m свічки відносно ціни сигналу.",
+            "Це НЕ фактичний результат угоди Pocket Option і НЕ прибутковість."
+        ])
+        messagebox.showinfo("Статистика сигналів", "\n".join(lines))
+
+    def _tick_clock(self):
+        now = utc_now()
+        seconds = 60 - (now.second + now.microsecond / 1_000_000)
+        remaining = max(0, int(seconds + 0.999))
+        self.candle_timer_var.set(
+            f"До закриття поточної хвилини (UTC): {remaining:02d} с"
+        )
+        minute_key = now.strftime("%Y-%m-%d %H:%M")
+        if minute_key != self.timer_minute_key:
+            self.timer_minute_key = minute_key
+            self.timer_notified.clear()
+        for threshold in (10, 5, 3):
+            if remaining <= threshold and threshold not in self.timer_notified:
+                self.timer_notified.add(threshold)
+                self.log_message(
+                    f"Таймер: до межі наступної 1m свічки приблизно {threshold} с. "
+                    "Дочекайтеся закриття та оновлення котирувань."
+                )
+        self._timer_after_id = self.root.after(250, self._tick_clock)
 
     def check_updates(self):
         self.update_btn.configure(state="disabled")
@@ -349,6 +437,9 @@ class SignalsApp:
 
     def close(self):
         self.stop()
+        if self._timer_after_id:
+            self.root.after_cancel(self._timer_after_id)
+            self._timer_after_id = None
         self.root.destroy()
 
 

@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title Pocket Option AI Signals V2.2.2
+title Pocket Option AI Signals V2.3.0
 echo ==========================================
-echo   Pocket Option AI Signals V2.2.2
+echo   Pocket Option AI Signals V2.3.0
 echo ==========================================
 echo.
 set "PYTHON="
