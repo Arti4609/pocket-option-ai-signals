@@ -1,0 +1,53 @@
+name: Build and publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версія без префікса v, наприклад 2.2.3"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Validate version and prepare package
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          version = os.environ["RELEASE_VERSION"].strip()
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit("Version must look like 2.2.3")
+          p = Path("updater.py")
+          source = p.read_text(encoding="utf-8")
+          source, count = re.subn(r'^APP_VERSION\s*=\s*"[^"]+"', f'APP_VERSION = "{version}"', source, count=1, flags=re.M)
+          if count != 1:
+              raise SystemExit("APP_VERSION was not found in updater.py")
+          p.write_text(source, encoding="utf-8")
+          Path("VERSION.txt").write_text(version + "\n", encoding="utf-8")
+          PY
+          mkdir -p dist/Pocket_Option_AI_Signals
+          cp main.py market_data.py strategy.py updater.py updater_apply.py requirements.txt VERSION.txt update_config.json README_UA.txt install_and_run.bat dist/Pocket_Option_AI_Signals/
+          cd dist
+          zip -qr "../Pocket_Option_AI_Signals_${RELEASE_VERSION//./_}.zip" Pocket_Option_AI_Signals
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "v${RELEASE_VERSION}" "Pocket_Option_AI_Signals_${RELEASE_VERSION//./_}.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Pocket Option AI Signals v${RELEASE_VERSION}" \
+            --notes "Автоматично зібраний реліз Pocket Option AI Signals v${RELEASE_VERSION}."
