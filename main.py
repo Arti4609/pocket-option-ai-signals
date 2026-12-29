@@ -43,7 +43,7 @@ def append_signal(row: dict) -> None:
 class SignalsApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Pocket Option AI Signals V2.3.0")
+        self.root.title("Pocket Option AI Signals V2.3.1")
         self.root.geometry("1380x790")
         self.root.minsize(1100, 650)
         self.running = False
@@ -72,7 +72,7 @@ class SignalsApp:
         top = ttk.Frame(main)
         top.pack(fill="x")
         ttk.Label(top, text="POCKET OPTION AI SIGNALS", font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(top, text="V2.3.0  •  Forex + Crypto  •  MTF 1m/5m/15m",
+        ttk.Label(top, text="V2.3.1  •  Forex + Crypto  •  MTF 1m/5m/15m",
                   font=("Segoe UI", 10)).pack(side="right")
 
         warning = (
@@ -246,7 +246,7 @@ class SignalsApp:
                     "momentum": r["momentum"],
                     "rsi": round(r["rsi"], 2),
                     "data_source": r["source"],
-                    "strategy_version": "2.3.0"
+                    "strategy_version": "2.3.1"
                 }
                 append_signal(row)
                 record_signal(APP_DIR, {
